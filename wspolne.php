@@ -10,8 +10,13 @@ declare(strict_types=1);
 
 /*------------------------------------------------------------------ WERSJA */
 
-define('APP_VERSION', '10.2.2');
+define('APP_VERSION', '10.3.0');
 define('APP_CHANGELOG', [
+    '10.3.0' => [
+        'Historia obciążenia: osobne wykresy CPU i sesji użytkowników',
+        'Wykres CPU pokazuje średnią i maksimum w przedziale agregacji',
+        'Dłuższe zakresy agregowane w przedziały 5–60 min, z datą w podpisach osi powyżej 24 h',
+    ],
     '10.2.2' => [
         'Historia XE bez przekroczenia limitu czasu (HYT00): bufor rozbierany w PHP, nie w SQL Server',
         'Jeden odczyt bufora zamiast dwóch — historia i podsumowanie z tych samych danych',

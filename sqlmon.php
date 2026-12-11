@@ -883,14 +883,36 @@ function historiaXeSuma(array $zdarzenia): array
 
 function historiaSeria(PDO $pdo, string $baza, int $godzin): array
 {
-    $sql = "SELECT CONVERT(VARCHAR(5), czas, 108) AS czas,
-                   cpu_sql_proc AS cpu_sql, cpu_inne_proc AS cpu_inne,
-                   ple_sek AS ple, sesje_uzytkownikow AS sesje,
-                   zablokowane_sesje AS blokady, runnable_tasks AS runnable
-            FROM [$baza].dbo.Snapshot_Serwer
-            WHERE czas > DATEADD(HOUR, -$godzin, SYSDATETIME())
-            ORDER BY czas;";
+    // Kolektor próbkuje co minutę. Przy dłuższych zakresach próbki łączymy
+    // w przedziały, żeby wykres był czytelny; dla CPU liczymy średnią i maksimum
+    // w przedziale, więc krótkie szczyty nie giną w uśrednieniu.
+    $min = historiaPrzedzial($godzin);
+    $etykieta = $godzin > 24
+        ? "CONVERT(VARCHAR(5), k.kubel, 104) + ' ' + CONVERT(VARCHAR(5), k.kubel, 108)"
+        : "CONVERT(VARCHAR(5), k.kubel, 108)";
+    $sql = "SELECT $etykieta AS czas,
+                   CAST(AVG(CAST(s.cpu_sql_proc AS DECIMAL(9,2))) AS DECIMAL(5,1)) AS cpu_sql_sr,
+                   MAX(s.cpu_sql_proc) AS cpu_sql_max,
+                   CAST(AVG(CAST(s.sesje_uzytkownikow AS DECIMAL(9,2))) AS DECIMAL(9,1)) AS sesje
+            FROM [$baza].dbo.Snapshot_Serwer s
+            CROSS APPLY (SELECT DATEADD(MINUTE,
+                    (DATEDIFF(MINUTE, '2000-01-01', s.czas) / $min) * $min,
+                    CAST('2000-01-01' AS DATETIME2(0))) AS kubel) k
+            WHERE s.czas > DATEADD(HOUR, -$godzin, SYSDATETIME())
+            GROUP BY k.kubel
+            ORDER BY k.kubel;";
     return pobierz($pdo, $sql);
+}
+
+/* Szerokość przedziału agregacji (w minutach) dla zakresu historii. */
+function historiaPrzedzial(int $godzin): int
+{
+    if ($godzin <= 1)  return 1;
+    if ($godzin <= 6)  return 5;
+    if ($godzin <= 12) return 10;
+    if ($godzin <= 24) return 15;
+    if ($godzin <= 72) return 30;
+    return 60;
 }
 
 function historiaGodzinowa(PDO $pdo, string $baza): array
@@ -1126,6 +1148,7 @@ if (($_GET['akcja'] ?? '') === 'dane') {
                     $godzin = max(1, min(168, (int)($_GET['godzin'] ?? 6)));
                     $odp['seria']  = historiaSeria($pdo, $baza, $godzin);
                     $odp['godzin'] = $godzin;
+                    $odp['przedzial_min'] = historiaPrzedzial($godzin);
                     $odp['sekcje'][] = [
                         'tytul' => 'Obciążenie w rozbiciu na godziny',
                         'opis'  => 'Ostatnie 48 godzin pracy. Pokazuje, kiedy naprawdę boli.',
@@ -1780,19 +1803,32 @@ function narysuj(d) {
     if (d.blad_historii) {
       html += `<div class="blad">${esc(d.blad_historii)}</div>`;
     } else {
+      const przedzial = Number(d.przedzial_min) || 1;
+      const opisPrzedzialu = przedzial === 1
+        ? 'Dane z kolektora DBA_Monitoring, próbkowanie co minutę.'
+        : `Dane z kolektora DBA_Monitoring, próbkowanie co minutę, agregacja w przedziałach ${przedzial} min.`;
       html += `<div class="rejestrator">
-        <header><h2>Historia obciążenia</h2>
+        <header><h2>Historia obciążenia CPU</h2>
           <label for="zakres-historii" style="font:11px/1 var(--mono);color:var(--atrament-2)">Zakres</label>
           <select id="zakres-historii">
             ${[1,6,12,24,72,168].map(g => `<option value="${g}" ${g == d.godzin ? 'selected' : ''}>${g} h</option>`).join('')}
           </select>
           <div class="legenda">
-            <span><i style="background:var(--kreska)"></i>CPU SQL %</span>
-            <span><i style="background:var(--kreska-2)"></i>sesje</span>
+            <span><i style="background:var(--kreska-2)"></i>CPU SQL max %</span>
+            <span><i style="background:var(--kreska)"></i>CPU SQL średnio %</span>
           </div>
         </header>
-        <canvas id="wykres-hist"></canvas>
-        <div class="metryka-info">Dane z kolektora DBA_Monitoring, próbkowanie co minutę.</div>
+        <canvas id="wykres-hist-cpu"></canvas>
+        <div class="metryka-info">${esc(opisPrzedzialu)}</div>
+      </div>
+      <div class="rejestrator">
+        <header><h2>Historia sesji użytkowników</h2>
+          <div class="legenda">
+            <span><i style="background:var(--kreska-2)"></i>sesje${przedzial === 1 ? '' : ' (średnio)'}</span>
+          </div>
+        </header>
+        <canvas id="wykres-hist-sesje"></canvas>
+        <div class="metryka-info">${esc(opisPrzedzialu)}</div>
       </div>`;
     }
   }
@@ -1833,16 +1869,29 @@ function narysuj(d) {
   }
 
   if (widok === 'historia' && d.seria) {
-    const maks = Math.max(100, ...d.seria.map(r => Number(r.sesje) || 0));
-    rysujRejestrator(document.getElementById('wykres-hist'), d.seria, {
-      maks: maks, jednostka: '',
+    rysujRejestrator(document.getElementById('wykres-hist-cpu'), d.seria, {
+      maks: 100, jednostka: '%', prog: 85,
       serie: [
-        {pole: 'cpu_sql', kolor: '--kreska',   wypelnij: true},
-        {pole: 'sesje',   kolor: '--kreska-2', grubosc: 1.2},
+        {pole: 'cpu_sql_sr',  kolor: '--kreska', wypelnij: true},
+        {pole: 'cpu_sql_max', kolor: '--kreska-2', grubosc: 1.2},
+      ],
+    });
+    rysujRejestrator(document.getElementById('wykres-hist-sesje'), d.seria, {
+      maks: skalaOsi(Math.max(0, ...d.seria.map(r => Number(r.sesje) || 0))), jednostka: '',
+      serie: [
+        {pole: 'sesje', kolor: '--kreska-2', wypelnij: true, grubosc: 1.4},
       ],
     });
     document.getElementById('zakres-historii')?.addEventListener('change', wczytaj);
   }
+}
+
+/* Górna granica osi Y: okrągła wartość podzielna na 4 równe działki. */
+function skalaOsi(v) {
+  const surowy = Math.max(v, 4) * 1.1 / 4;
+  const rzad = Math.pow(10, Math.floor(Math.log10(surowy)));
+  const krok = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10].map(m => m * rzad).find(k => k >= surowy);
+  return Math.ceil(krok) * 4;
 }
 
 /* ---------- eksport CSV ---------- */

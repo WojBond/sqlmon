@@ -3,6 +3,23 @@
 Numer wersji ma jedno źródło prawdy: stała `APP_VERSION` w `sqlmon.php`.
 Nazwa paczki jest z niej generowana przez `zbuduj_paczke.sh`.
 
+## 10.3.0
+
+### Historia obciążenia: osobne wykresy CPU i sesji
+
+- Wspólny wykres CPU + sesje rozdzielony na dwa. Wcześniej oba ślady dzieliły
+  jedną oś Y (skalowaną do liczby sesji), więc procenty CPU były nieczytelne.
+- **Wykres CPU** ma stałą skalę 0–100 % z progiem 85 % i dwa ślady: średnie
+  obciążenie (wypełnione) i maksimum w przedziale — krótkie szczyty nie giną
+  w uśrednieniu.
+- **Wykres sesji** ma własną skalę dopasowaną do liczby sesji.
+- Próbki z kolektora (co minutę) są agregowane po stronie SQL Server
+  w przedziały zależne od zakresu: 1 h → 1 min, 6 h → 5 min, 12 h → 10 min,
+  24 h → 15 min, 72 h → 30 min, 168 h → 60 min. Przy 1 min średnia i maksimum
+  są równe. Zakres 168 h przesyła ok. 170 punktów zamiast ~10 000.
+- Dla zakresów powyżej 24 h podpisy osi czasu zawierają datę (`DD.MM GG:MM`).
+- Nie wymaga zmian w skrypcie 08 ani w bazie kolektora.
+
 ## 10.2.2
 
 ### Historia XE: koniec z „Query timeout expired”
