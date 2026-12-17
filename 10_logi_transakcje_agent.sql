@@ -135,10 +135,27 @@ SELECT
     CAST(h.max_s / 60.0 AS DECIMAL(10,1))                    AS [Najdluzej min],
     CAST(DATEDIFF(MINUTE, t.start_execution_date, GETDATE())
          / NULLIF(h.sr_s / 60.0, 0) AS DECIMAL(10,1))        AS [Krotnosc sredniej],
-    h.przebiegi                                              AS [Przebiegi 30 dni]
+    h.przebiegi                                              AS [Przebiegi 30 dni],
+    -- Pętla (WHILE 1 = 1 + WAITFOR, np. SOFTLAB "LINE AUTO CREATE") nie kończy się
+    -- nigdy i nie ma historii — dla niej długi czas trwania jest normą.
+    CASE WHEN qt.text LIKE '%LINE AUTO CREATE%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LEFT(qt.text, 8000)),
+                ' ', ''), '(', ''), ')', ''), CHAR(13), ''), CHAR(10), ''), CHAR(9), '') LIKE '%WHILE1=1%'
+           OR (r.command = 'WAITFOR' AND h.przebiegi IS NULL)
+         THEN 'TAK' END                                      AS [Petla],
+    r.command                                                AS [Komenda]
 FROM teraz AS t
 JOIN msdb.dbo.sysjobs AS j ON j.job_id = t.job_id
 LEFT JOIN hist AS h ON h.job_id = t.job_id
+OUTER APPLY (
+    SELECT TOP (1) s2.session_id
+    FROM sys.dm_exec_sessions AS s2
+    WHERE s2.program_name LIKE 'SQLAgent - TSQL JobStep (Job '
+                               + CONVERT(VARCHAR(34), CONVERT(BINARY(16), t.job_id), 1) + '%'
+    ORDER BY s2.login_time DESC
+) AS s
+LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id
+OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS qt
 ORDER BY t.start_execution_date;
 
 /*------------------------------------------------------------------ 5. Sesja Agenta -> nazwa zadania */
