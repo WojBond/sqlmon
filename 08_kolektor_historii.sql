@@ -39,13 +39,22 @@ CREATE TABLE dbo.Snapshot_Serwer
     tempdb_uzyte_mb     DECIMAL(18,1)  NULL,
     granty_oczekujace   INT            NULL,
     najdluzsza_transakcja_sek INT      NULL,
-    najdluzsze_zapytanie_sek  INT      NULL
+    najdluzsze_zapytanie_sek  INT      NULL,
+    log_tempdb_proc     INT            NULL,
+    log_max_proc        INT            NULL
 );
 GO
 
 -- Dla instalacji sprzed v9.1.0 — dołożenie kolumny bez utraty historii.
 IF COL_LENGTH('dbo.Snapshot_Serwer', 'najdluzsze_zapytanie_sek') IS NULL
     ALTER TABLE dbo.Snapshot_Serwer ADD najdluzsze_zapytanie_sek INT NULL;
+GO
+-- v10.4.0 — zajętość logu tempdb i najgorszej bazy (po incydencie z zapchanym tempdb).
+IF COL_LENGTH('dbo.Snapshot_Serwer', 'log_tempdb_proc') IS NULL
+    ALTER TABLE dbo.Snapshot_Serwer ADD log_tempdb_proc INT NULL;
+GO
+IF COL_LENGTH('dbo.Snapshot_Serwer', 'log_max_proc') IS NULL
+    ALTER TABLE dbo.Snapshot_Serwer ADD log_max_proc INT NULL;
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Snapshot_Serwer_czas')
     CREATE INDEX IX_Snapshot_Serwer_czas ON dbo.Snapshot_Serwer(czas);
@@ -117,7 +126,7 @@ BEGIN
         sesje_uzytkownikow, aktywne_zapytania, zablokowane_sesje, zadania_oczekujace,
         runnable_tasks, batch_req_sec, transakcje_sec, compilations_sec,
         tempdb_uzyte_mb, granty_oczekujace, najdluzsza_transakcja_sek,
-        najdluzsze_zapytanie_sek
+        najdluzsze_zapytanie_sek, log_tempdb_proc, log_max_proc
     )
     SELECT
         @cpu_sql,
@@ -184,7 +193,20 @@ BEGIN
                   'CHECKPOINT', 'RESOURCE MONITOR', 'TRACE QUEUE TASK',
                   'XE TIMER', 'XE DISPATCHER', 'GHOST CLEANUP', 'SIGNAL HANDLER',
                   'DB STARTUP', 'FSAGENT', 'UNKNOWN TOKEN',
-                  'REPLICATION LOG READER', 'CDC CAPTURE'));
+                  'REPLICATION LOG READER', 'CDC CAPTURE')),
+        -- Zajętość logu z liczników wydajności (działa na każdej wersji SQL Server).
+        (SELECT MAX(cntr_value) FROM sys.dm_os_performance_counters
+          WHERE object_name LIKE '%:Databases%' AND counter_name = 'Percent Log Used'
+            AND instance_name = 'tempdb'),
+        -- Najgorsza baza z logiem >= 64 MB (małe logi skaczą naturalnie).
+        (SELECT MAX(u.cntr_value)
+           FROM sys.dm_os_performance_counters AS u
+           JOIN sys.dm_os_performance_counters AS r
+             ON r.instance_name = u.instance_name AND r.object_name = u.object_name
+            AND r.counter_name = 'Log File(s) Size (KB)'
+          WHERE u.object_name LIKE '%:Databases%' AND u.counter_name = 'Percent Log Used'
+            AND u.instance_name NOT IN ('_Total', 'mssqlsystemresource')
+            AND r.cntr_value >= 65536);
 
     INSERT INTO dbo.Snapshot_Waity (wait_type, wait_time_ms, tasks_count)
     SELECT wait_type, wait_time_ms, waiting_tasks_count
@@ -243,7 +265,9 @@ SELECT
     MAX(runnable_tasks)                                 AS runnable_max,
     AVG(tempdb_uzyte_mb)                                AS tempdb_srednio_mb,
     MAX(najdluzsza_transakcja_sek)                      AS najdluzsza_transakcja_sek,
-    MAX(najdluzsze_zapytanie_sek)                       AS najdluzsze_zapytanie_sek
+    MAX(najdluzsze_zapytanie_sek)                       AS najdluzsze_zapytanie_sek,
+    MAX(log_tempdb_proc)                                AS log_tempdb_max_proc,
+    MAX(log_max_proc)                                   AS log_max_proc
 FROM dbo.Snapshot_Serwer
 GROUP BY CAST(czas AS DATE), DATEPART(HOUR, czas);
 GO

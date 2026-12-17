@@ -10,8 +10,18 @@ declare(strict_types=1);
 
 /*------------------------------------------------------------------ WERSJA */
 
-define('APP_VERSION', '10.3.0');
+define('APP_VERSION', '10.4.0');
 define('APP_CHANGELOG', [
+    '10.4.0' => [
+        'Nowe kafelki: zajętość logu transakcji, najstarsza transakcja, zadania Agenta ponad normę',
+        'Aktywność: zadania SQL Agenta w toku porównane z ich średnim czasem z historii',
+        'Aktywność: najstarsze otwarte transakcje, także wewnętrzne i osierocone DTC (bez sesji)',
+        'Dyski i bazy: logi transakcji — zajętość, powód blokady, limit i przyrost, wolne miejsce na dysku',
+        'Nazwa zadania Agenta zamiast "SQLAgent - TSQL JobStep (Job 0x…)" w kolumnach programu',
+        'Strona startowa uwzględnia nowe kafelki w stanie instancji',
+        'Kolektor historii zapisuje zajętość logu tempdb i najgorszej bazy (skrypt 08)',
+        'Nowy skrypt 10_logi_transakcje_agent.sql do diagnozy w SSMS',
+    ],
     '10.3.0' => [
         'Historia obciążenia: osobne wykresy CPU i sesji użytkowników',
         'Wykres CPU pokazuje średnią i maksimum w przedziale agregacji',
@@ -302,6 +312,12 @@ SQL);
         'prog_blokady_uwaga'         => '1',
         'prog_blokady_alarm'         => '5',
         'prog_dlugie_zapytanie'      => '30000',
+        'prog_log_uwaga'             => '70',    // % zajętości logu
+        'prog_log_alarm'             => '90',
+        'prog_transakcja_uwaga'      => '30',    // minuty
+        'prog_transakcja_alarm'      => '120',
+        'prog_agent_krotnosc'        => '3',     // ile razy dłużej niż średnia
+        'prog_agent_minimum'         => '15',    // minuty — krótsze zadania nie alarmują
         'haslo_pulpitu'              => '',   // puste = pulpit bez logowania
         'haslo_admin_hash'           => '',   // puste = pierwsze uruchomienie
     ];

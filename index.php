@@ -306,7 +306,13 @@ async function sprawdz(wiersz) {
     rysuj(wiersz.querySelector('canvas'), d.seria);
     wiersz._seria = d.seria;
 
-    const najgorszy = [cpu, blo, ple].reduce(
+    // Od 10.4.0 także log transakcji, najstarsza transakcja i zadania Agenta —
+    // inaczej zapchany log tempdb nie zmieniał koloru kafelka serwera.
+    const log = daj('Log transakcji (najgorsza baza)');
+    const tra = daj('Najstarsza transakcja');
+    const agt = daj('Zadania Agenta ponad normę');
+
+    const najgorszy = [cpu, blo, ple, log, tra, agt].reduce(
       (a, k) => (RANGI[k.stan] ?? 0) > (RANGI[a] ?? 0) ? k.stan : a, 'dobry');
 
     wiersz._stan = najgorszy;
