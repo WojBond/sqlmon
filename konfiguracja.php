@@ -536,7 +536,8 @@ $nowaDlaS = isset($_GET['nowa_dla'])  ? (int)$_GET['nowa_dla'] : 0;
        średniego czasu z ostatnich 30 dni i jednocześnie dłużej niż minimum. Alarm włącza się
        przy dwukrotności tej granicy. Zadanie bez historii jest oceniane wyłącznie
        względem czterokrotności minimum. Odczyt wymaga dostępu do <code>msdb</code>
-       (rola SQLAgentReaderRole albo db_datareader w msdb).</p>
+       (<code>GRANT SELECT</code> na tabelach sysjobs, sysjobactivity, sysjobhistory i syssessions
+       albo rola db_datareader w msdb; sama rola SQLAgentReaderRole nie wystarcza).</p>
 
     <h3>Dostęp</h3>
     <div class="siatka">

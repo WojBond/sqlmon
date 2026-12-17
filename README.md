@@ -2,7 +2,16 @@
 
 Zestaw skryptów diagnostycznych do wklejania w oknie zapytań SSMS 22 plus kolektor historii metryk.
 Wymagania: uprawnienie `VIEW SERVER STATE`, SQL Server 2016 lub nowszy (testowane pod 2019/2022/2025).
-Kontrola zadań SQL Agenta (pulpit i skrypt 10) wymaga odczytu z `msdb` — rola `SQLAgentReaderRole` dla loginu pulpitu. Bez niej pozostałe sekcje działają normalnie.
+Kontrola zadań SQL Agenta (pulpit i skrypt 10) czyta bezpośrednio tabele `msdb`. Role `SQLAgentReaderRole`/`SQLAgentUserRole` dają dostęp tylko do procedur i widoków Agenta, nie do tych tabel, więc nie wystarczą. Nadaj loginowi pulpitu (użytkownik w `msdb` musi istnieć) odczyt czterech tabel albo rolę `db_datareader` w `msdb`. Bez tego pozostałe sekcje działają normalnie.
+
+```sql
+USE msdb;
+-- [login_pulpitu] = nazwa użytkownika loginu pulpitu w msdb
+GRANT SELECT ON dbo.sysjobs        TO [login_pulpitu];
+GRANT SELECT ON dbo.sysjobactivity TO [login_pulpitu];
+GRANT SELECT ON dbo.sysjobhistory  TO [login_pulpitu];
+GRANT SELECT ON dbo.syssessions    TO [login_pulpitu];
+```
 
 ---
 

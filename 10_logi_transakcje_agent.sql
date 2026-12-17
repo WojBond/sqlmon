@@ -9,6 +9,14 @@
   a inne programy (m.in. płace) dostawały błąd zapisu.
 
   Skrypt tylko czyta. Polecenia naprawcze (sekcja 6) są w komentarzu.
+
+  Uprawnienia: VIEW SERVER STATE oraz odczyt tabel Agenta w msdb. Sama rola
+  SQLAgentReaderRole NIE wystarcza (daje procedury i widoki, nie tabele):
+    USE msdb;
+    GRANT SELECT ON dbo.sysjobs        TO [login_pulpitu];
+    GRANT SELECT ON dbo.sysjobactivity TO [login_pulpitu];
+    GRANT SELECT ON dbo.sysjobhistory  TO [login_pulpitu];
+    GRANT SELECT ON dbo.syssessions    TO [login_pulpitu];
 ==============================================================================*/
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
