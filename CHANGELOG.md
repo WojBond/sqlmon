@@ -3,6 +3,29 @@
 Numer wersji ma jedno źródło prawdy: stała `APP_VERSION` w `sqlmon.php`.
 Nazwa paczki jest z niej generowana przez `zbuduj_paczke.sh`.
 
+## 10.5.0
+
+### Pętle Agenta zamiast fałszywych alarmów
+
+Powód: na serwerze ERP sekcja „Zadania SQL Agenta w toku” pokazywała 43 zadania
+SOFTLAB z oceną ALARM. To zadania, których krok jest celowo przerobiony na pętlę
+`WHILE 1 = 1` z `WAITFOR` (komentarz `LINE AUTO CREATE`, sterowane w
+`sl_JobDefinition` atrybutami `Loop_Enabled` i `Loop_MaxScheduleInterval`).
+Startują raz po starcie Agenta i nigdy się nie kończą, więc nie mają historii
+przebiegów, a reguła „trwa dłużej niż zwykle” zawsze dawała ALARM.
+
+- **Rozpoznawanie pętli**: tekst instrukcji zawiera `LINE AUTO CREATE` albo
+  `WHILE 1=1` (także `WHILE (1 = 1)`), albo sesja czeka w `WAITFOR` przy braku
+  udanych przebiegów z 30 dni. Kolumna `Petla` = TAK.
+- **Ocena pętli**: „pętla, działa” (bez alarmu, kafelek jej nie liczy). Uwagę
+  dostaje pętla, która w ciągu ostatniej doby się przerwała (zakończony przebieg
+  w historii) albo wystartowała ponad 15 min po starcie Agenta, czyli coś ją
+  wcześniej zatrzymało i ruszyła od nowa.
+- Nowe kolumny: `Nieudane 30 dni`, `Ostatni koniec`, `Po starcie Agenta min`.
+- Skrypt 10 (sekcja 4) też pokazuje kolumnę `Petla`.
+- Ograniczenie: pętla, która przestała działać i nie wystartowała ponownie,
+  znika z listy „w toku” — pulpit jej nie zgłosi.
+
 ## 10.4.1
 
 ### Poprawka: uprawnienia do msdb

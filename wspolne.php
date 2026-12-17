@@ -10,8 +10,13 @@ declare(strict_types=1);
 
 /*------------------------------------------------------------------ WERSJA */
 
-define('APP_VERSION', '10.4.1');
+define('APP_VERSION', '10.5.0');
 define('APP_CHANGELOG', [
+    '10.5.0' => [
+        'Zadania Agenta: pętle (WHILE 1 = 1 + WAITFOR, np. SOFTLAB) rozpoznawane i oznaczane „pętla, działa” zamiast ALARM',
+        'Pętla dostaje uwagę, gdy w ciągu doby się przerwała lub wystartowała od nowa później niż Agent',
+        'Nowe kolumny: Petla, Nieudane 30 dni, Ostatni koniec, Po starcie Agenta min; skrypt 10 też pokazuje Petla',
+    ],
     '10.4.1' => [
         'Kafelek zadań Agenta: poprawna instrukcja uprawnień do msdb (SQLAgentReaderRole nie wystarcza)',
     ],

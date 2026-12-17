@@ -240,6 +240,27 @@ function ocenaZadania(int $trwaMin, $sredniaMin, array $prog): string
 }
 
 /**
+ * Ocena pętli (zadania WHILE 1 = 1 + WAITFOR, które nie kończy się nigdy).
+ * Długi czas trwania to dla niej norma. Uwaga, gdy pętla w ciągu ostatniej
+ * doby się przerwała (zakończony przebieg w historii) albo wystartowała
+ * wyraźnie później niż Agent, czyli coś ją wcześniej zatrzymało.
+ * Zwraca [ocena, opis].
+ */
+function ocenaPetli(array $w): array
+{
+    $doba = 1440;
+    $odKonca = $w['Od konca min'] !== null ? (int)$w['Od konca min'] : null;
+    $poStarcie = $w['Po starcie Agenta min'] !== null ? (int)$w['Po starcie Agenta min'] : null;
+    if ($odKonca !== null && $odKonca < $doba) {
+        return ['uwaga', 'Pętla wznowiona — przerwana ' . czytelnyCzas($odKonca) . ' temu'];
+    }
+    if ((int)$w['Trwa min'] < $doba && $poStarcie !== null && $poStarcie > 15) {
+        return ['uwaga', 'Pętla wznowiona ' . czytelnyCzas((int)$w['Trwa min']) . ' temu'];
+    }
+    return ['dobry', 'pętla, działa'];
+}
+
+/**
  * Zadania Agenta w toku z dołożoną oceną i czytelnym czasem.
  * Zwraca [sekcja, kafelek]. Gdy msdb jest niedostępne, kafelek ma stan "brak".
  */
@@ -248,7 +269,10 @@ function zadaniaAgenta(PDO $pdo, array $prog): array
     $tytul = 'Zadania SQL Agenta w toku';
     $opis  = 'Czas trwania porównany ze średnią udanych przebiegów z 30 dni. '
            . 'Zadanie, które działa wielokrotnie dłużej niż zwykle, potrafi trzymać '
-           . 'transakcję i blokować czyszczenie logu (także tempdb).';
+           . 'transakcję i blokować czyszczenie logu (także tempdb). '
+           . 'Pętle (krok WHILE 1 = 1 z WAITFOR, np. SOFTLAB) z założenia nie kończą się, '
+           . 'więc nie są oceniane po czasie: uwagę dostają, gdy w ciągu doby się przerwały '
+           . 'i wystartowały od nowa.';
     $nazwyOcen = ['dobry' => 'w normie', 'uwaga' => 'PONAD NORMĘ', 'alarm' => 'ALARM'];
 
     try {
@@ -262,25 +286,34 @@ function zadaniaAgenta(PDO $pdo, array $prog): array
         ];
     }
 
-    $ile = 0; $najgorszy = 'dobry'; $winny = '';
+    $ile = 0; $petle = 0; $najgorszy = 'dobry'; $winny = '';
     $rangi = ['dobry' => 0, 'uwaga' => 1, 'alarm' => 2];
     foreach ($wiersze as $i => $w) {
         $trwa = (int)$w['Trwa min'];
-        $sr   = $w['Srednio min'] !== null ? (float)$w['Srednio min'] : null;
-        $o    = ocenaZadania($trwa, $sr, $prog);
+        if (($w['Petla'] ?? null) === 'TAK') {
+            $petle++;
+            [$o, $nazwa] = ocenaPetli($w);
+        } else {
+            $sr   = $w['Srednio min'] !== null ? (float)$w['Srednio min'] : null;
+            $o    = ocenaZadania($trwa, $sr, $prog);
+            $nazwa = $nazwyOcen[$o];
+        }
         if ($o !== 'dobry') {
             $ile++;
             if ($rangi[$o] >= $rangi[$najgorszy]) { $najgorszy = $o; $winny = $w['Zadanie']; }
         }
-        $wiersze[$i] = ['Ocena' => $nazwyOcen[$o], 'Zadanie' => $w['Zadanie'],
+        // Kolumny pomocnicze do oceny pętli nie są potrzebne na ekranie.
+        unset($w['Od konca min']);
+        $wiersze[$i] = ['Ocena' => $nazwa, 'Zadanie' => $w['Zadanie'],
                         'Trwa' => czytelnyCzas($trwa)] + $w;
     }
 
+    $podpis = count($wiersze) . ' w toku' . ($petle ? ', w tym ' . $petle . ' pętli' : '');
     return [
         ['tytul' => $tytul, 'opis' => $opis,
          'kolumny' => $wiersze ? array_keys($wiersze[0]) : [], 'wiersze' => $wiersze, 'blad' => null],
         ['etykieta' => 'Zadania Agenta ponad normę', 'wartosc' => $ile, 'jednostka' => '',
-         'stan' => $najgorszy, 'opis' => $winny !== '' ? $winny : (count($wiersze) . ' w toku')],
+         'stan' => $najgorszy, 'opis' => $winny !== '' ? $winny : $podpis],
     ];
 }
 
@@ -802,25 +835,44 @@ SQL;
 /*  Zadania SQL Agenta w toku z czasem trwania porównanym do historii
     (udane przebiegi z ostatnich 30 dni). Historia liczona tylko dla zadań,
     które właśnie działają — sysjobhistory bywa duża. Ocenę (w normie /
-    ponad normę / alarm) dokłada PHP, bo progi są w konfiguracji.             */
+    ponad normę / alarm / pętla) dokłada PHP, bo progi są w konfiguracji.
+
+    Pętle (10.5.0): część zadań (np. SOFTLAB z "LINE AUTO CREATE") ma krok
+    przerobiony na WHILE 1 = 1 + WAITFOR — startują raz po starcie Agenta
+    i nigdy się nie kończą, więc nie mają historii. Rozpoznajemy je po tekście
+    instrukcji (WHILE 1=1 / LINE AUTO CREATE) albo po WAITFOR przy braku
+    udanych przebiegów. Dla pętli liczy się nie czas trwania, lecz to, czy
+    pętla niedawno się przerwała i wystartowała od nowa: [Ostatni koniec]
+    (dowolny zakończony przebieg z 30 dni) i [Po starcie Agenta min].         */
 const Q_AGENT_TERAZ = <<<SQL
-WITH teraz AS (
+WITH agent AS (
+    SELECT TOP (1) session_id, agent_start_date
+    FROM msdb.dbo.syssessions
+    ORDER BY session_id DESC
+),
+teraz AS (
     SELECT ja.job_id, ja.start_execution_date
     FROM msdb.dbo.sysjobactivity AS ja
-    WHERE ja.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+    WHERE ja.session_id = (SELECT session_id FROM agent)
       AND ja.start_execution_date IS NOT NULL
       AND ja.stop_execution_date IS NULL
 ),
 hist AS (
     SELECT h.job_id,
-           COUNT(*)                      AS przebiegi,
-           AVG(CAST(x.sek AS BIGINT))    AS sr_s,
-           MAX(x.sek)                    AS max_s
+           SUM(CASE WHEN h.run_status = 1 THEN 1 ELSE 0 END)                 AS przebiegi,
+           AVG(CASE WHEN h.run_status = 1 THEN CAST(x.sek AS BIGINT) END)    AS sr_s,
+           MAX(CASE WHEN h.run_status = 1 THEN x.sek END)                    AS max_s,
+           SUM(CASE WHEN h.run_status <> 1 THEN 1 ELSE 0 END)                AS nieudane,
+           MAX(DATEADD(SECOND, x.sek, x.start))                              AS koniec
     FROM msdb.dbo.sysjobhistory AS h
     CROSS APPLY (SELECT (h.run_duration / 10000) * 3600
                       + (h.run_duration / 100 % 100) * 60
-                      +  h.run_duration % 100 AS sek) AS x
-    WHERE h.step_id = 0 AND h.run_status = 1
+                      +  h.run_duration % 100 AS sek,
+                        DATEADD(SECOND, (h.run_time / 10000) * 3600
+                                      + (h.run_time / 100 % 100) * 60
+                                      +  h.run_time % 100,
+                                CONVERT(DATETIME, CONVERT(CHAR(8), h.run_date), 112)) AS start) AS x
+    WHERE h.step_id = 0
       AND h.job_id IN (SELECT job_id FROM teraz)
       AND h.run_date >= CONVERT(INT, CONVERT(CHAR(8), DATEADD(DAY, -30, GETDATE()), 112))
     GROUP BY h.job_id
@@ -832,6 +884,14 @@ SELECT
     CAST(h.sr_s  / 60.0 AS DECIMAL(10,1))                          AS [Srednio min],
     CAST(h.max_s / 60.0 AS DECIMAL(10,1))                          AS [Najdluzej min],
     ISNULL(h.przebiegi, 0)                                         AS [Przebiegi 30 dni],
+    CASE WHEN qt.text LIKE '%LINE AUTO CREATE%'
+           OR n.tekst LIKE '%WHILE1=1%'
+           OR (r.command = 'WAITFOR' AND ISNULL(h.przebiegi, 0) = 0)
+         THEN 'TAK' END                                            AS [Petla],
+    ISNULL(h.nieudane, 0)                                          AS [Nieudane 30 dni],
+    CONVERT(VARCHAR(19), h.koniec, 120)                            AS [Ostatni koniec],
+    DATEDIFF(MINUTE, h.koniec, GETDATE())                          AS [Od konca min],
+    DATEDIFF(MINUTE, a.agent_start_date, t.start_execution_date)   AS [Po starcie Agenta min],
     CASE WHEN CHARINDEX(': Step ', s.program_name) > 0
          THEN REPLACE(SUBSTRING(s.program_name, CHARINDEX(': Step ', s.program_name) + 7, 10), ')', '')
          END                                                       AS [Krok],
@@ -844,6 +904,7 @@ SELECT
     LEFT(LTRIM(REPLACE(REPLACE(REPLACE(ISNULL(qt.text, ''),
         CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' ')), 300)       AS [Instrukcja]
 FROM teraz AS t
+CROSS JOIN agent AS a
 JOIN msdb.dbo.sysjobs AS j ON j.job_id = t.job_id
 LEFT JOIN hist AS h ON h.job_id = t.job_id
 OUTER APPLY (
@@ -855,6 +916,11 @@ OUTER APPLY (
 ) AS s
 LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id
 OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS qt
+-- Tekst bez spacji, nawiasów i końców linii: "WHILE (1 = 1)" -> "WHILE1=1".
+-- Tylko pierwsze 8000 znaków — pętla SOFTLAB jest na początku kroku.
+OUTER APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                 UPPER(LEFT(qt.text, 8000)), ' ', ''), '(', ''), ')', ''),
+                 CHAR(13), ''), CHAR(10), ''), CHAR(9), '') AS tekst) AS n
 ORDER BY t.start_execution_date;
 SQL;
 
@@ -2013,7 +2079,7 @@ function tabela(s, indeks) {
   const kol = s.kolumny.length ? s.kolumny : Object.keys(s.wiersze[0]);
   const dlugie = k => /zapytanie|instrukcja|zasob|znaczenie|program|aplikacja/i.test(k);
   // Komórki, które same w sobie są sygnałem problemu — pokazywane na czerwono.
-  const wyroznij = (k, v) => (k === 'Ocena' && v && v !== 'w normie')
+  const wyroznij = (k, v) => (k === 'Ocena' && v && v !== 'w normie' && v !== 'pętla, działa')
     || (k === 'Blokuje czyszczenie logu' && v === 'TAK')
     || (k === 'Uwagi' && v)
     || (k === 'Powiazanie' && v === 'osierocona DTC');
