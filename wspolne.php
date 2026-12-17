@@ -10,8 +10,11 @@ declare(strict_types=1);
 
 /*------------------------------------------------------------------ WERSJA */
 
-define('APP_VERSION', '10.4.0');
+define('APP_VERSION', '10.4.1');
 define('APP_CHANGELOG', [
+    '10.4.1' => [
+        'Kafelek zadań Agenta: poprawna instrukcja uprawnień do msdb (SQLAgentReaderRole nie wystarcza)',
+    ],
     '10.4.0' => [
         'Nowe kafelki: zajętość logu transakcji, najstarsza transakcja, zadania Agenta ponad normę',
         'Aktywność: zadania SQL Agenta w toku porównane z ich średnim czasem z historii',

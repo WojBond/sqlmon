@@ -256,7 +256,7 @@ function zadaniaAgenta(PDO $pdo, array $prog): array
     } catch (Throwable $e) {
         return [
             ['tytul' => $tytul, 'opis' => $opis, 'kolumny' => [], 'wiersze' => [],
-             'blad' => 'Brak odczytu z msdb (nadaj loginowi pulpitu rolę SQLAgentReaderRole): ' . $e->getMessage()],
+             'blad' => 'Brak odczytu z msdb. Rola SQLAgentReaderRole nie wystarcza: loginowi pulpitu trzeba nadać SELECT na msdb.dbo.sysjobs, sysjobactivity, sysjobhistory i syssessions (polecenia GRANT w README i w skrypcie 10). Szczegóły: ' . $e->getMessage()],
             ['etykieta' => 'Zadania Agenta ponad normę', 'wartosc' => null, 'jednostka' => '',
              'stan' => 'brak', 'opis' => 'brak dostępu do msdb'],
         ];

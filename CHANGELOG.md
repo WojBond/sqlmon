@@ -3,6 +3,16 @@
 Numer wersji ma jedno źródło prawdy: stała `APP_VERSION` w `sqlmon.php`.
 Nazwa paczki jest z niej generowana przez `zbuduj_paczke.sh`.
 
+## 10.4.1
+
+### Poprawka: uprawnienia do msdb
+
+Rola `SQLAgentReaderRole`, wskazana w 10.4.0, nie daje odczytu tabel
+`msdb.dbo.sysjobactivity`, `sysjobhistory` i `syssessions`, z których korzysta
+kafelek zadań Agenta — kafelek pokazywał „brak dostępu do msdb” mimo nadanej roli.
+Komunikat, podpowiedź w konfiguracji, README i skrypt 10 podają teraz właściwe
+uprawnienia (`GRANT SELECT` na czterech tabelach albo `db_datareader` w msdb).
+
 ## 10.4.0
 
 ### Logi transakcji, stare transakcje i zadania Agenta
@@ -51,7 +61,7 @@ w ogóle na nią nie trafiały.
 - **Nowy skrypt 10_logi_transakcje_agent.sql** — te same kontrole w SSMS
   plus `DBCC OPENTRAN` i zakomentowane polecenia naprawcze.
 
-Wymaga odczytu z `msdb` (rola `SQLAgentReaderRole`) dla kontroli zadań
+Wymaga odczytu z `msdb` (`GRANT SELECT` na czterech tabelach Agenta — patrz 10.4.1) dla kontroli zadań
 Agenta; bez niej kafelek ma stan „brak”, a reszta działa normalnie.
 
 ## 10.3.0
