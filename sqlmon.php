@@ -66,6 +66,12 @@ $KONFIG = [
         'blokady_uwaga'    => (int)$UST['prog_blokady_uwaga'],
         'blokady_alarm'    => (int)$UST['prog_blokady_alarm'],
         'dlugie_zapytanie' => (int)$UST['prog_dlugie_zapytanie'],
+        'log_uwaga'        => (int)$UST['prog_log_uwaga'],
+        'log_alarm'        => (int)$UST['prog_log_alarm'],
+        'transakcja_uwaga' => (int)$UST['prog_transakcja_uwaga'],
+        'transakcja_alarm' => (int)$UST['prog_transakcja_alarm'],
+        'agent_krotnosc'   => max(1.0, (float)str_replace(',', '.', (string)$UST['prog_agent_krotnosc'])),
+        'agent_minimum'    => max(1, (int)$UST['prog_agent_minimum']),
     ],
 ];
 
@@ -158,7 +164,7 @@ function pobierz(PDO $pdo, string $sql, array $parametry = []): array
 function sekcja(PDO $pdo, string $tytul, string $opis, string $sql, array $parametry = []): array
 {
     try {
-        $wiersze = pobierz($pdo, $sql, $parametry);
+        $wiersze = podmienZadaniaAgenta($pdo, pobierz($pdo, $sql, $parametry));
         return [
             'tytul'   => $tytul,
             'opis'    => $opis,
@@ -172,6 +178,110 @@ function sekcja(PDO $pdo, string $tytul, string $opis, string $sql, array $param
             'blad'  => $e->getMessage(),
         ];
     }
+}
+
+/**
+ * Zamienia "SQLAgent - TSQL JobStep (Job 0x…  : Step N)" na "Agent: <nazwa> · krok N".
+ * Mapę kodów czytamy z msdb raz na żądanie i tylko wtedy, gdy w wynikach jest
+ * taki wpis. Brak dostępu do msdb nie jest błędem — tekst zostaje bez zmian.
+ */
+function podmienZadaniaAgenta(PDO $pdo, array $wiersze): array
+{
+    static $mapy = [];
+    $wzor = '/^SQLAgent - TSQL JobStep \(Job (0x[0-9A-Fa-f]{32}) : Step (\d+)\)/';
+
+    foreach ($wiersze as $i => $w) {
+        foreach ($w as $kol => $v) {
+            if (!is_string($v) || strncmp($v, 'SQLAgent - TSQL JobStep', 23) !== 0) continue;
+            if (!preg_match($wzor, $v, $m)) continue;
+
+            $id = spl_object_id($pdo);
+            if (!isset($mapy[$id])) {
+                $mapy[$id] = [];
+                try {
+                    foreach (pobierz($pdo, Q_AGENT_NAZWY) as $z) {
+                        $mapy[$id][strtoupper($z['kod'])] = $z['nazwa'];
+                    }
+                } catch (Throwable $e) {
+                    // brak uprawnień do msdb — zostawiamy surowy tekst
+                }
+            }
+            $nazwa = $mapy[$id][strtoupper($m[1])] ?? null;
+            if ($nazwa !== null) {
+                $wiersze[$i][$kol] = 'Agent: ' . $nazwa . ' · krok ' . $m[2];
+            }
+        }
+    }
+    return $wiersze;
+}
+
+/** Minuty jako "5 d 11 h" / "3 h 20 min" / "12 min". */
+function czytelnyCzas(?int $minuty): string
+{
+    if ($minuty === null) return '—';
+    if ($minuty < 60)   return $minuty . ' min';
+    if ($minuty < 1440) return intdiv($minuty, 60) . ' h ' . ($minuty % 60) . ' min';
+    return intdiv($minuty, 1440) . ' d ' . intdiv($minuty % 1440, 60) . ' h';
+}
+
+/**
+ * Ocena zadania Agenta względem jego historii.
+ * Granica = max(krotność × średnia, minimum); bez historii = 4 × minimum.
+ * Alarm od dwukrotności granicy.
+ */
+function ocenaZadania(int $trwaMin, $sredniaMin, array $prog): string
+{
+    $granica = $sredniaMin !== null
+        ? max($prog['agent_krotnosc'] * (float)$sredniaMin, (float)$prog['agent_minimum'])
+        : 4.0 * $prog['agent_minimum'];
+    if ($trwaMin >= 2 * $granica) return 'alarm';
+    if ($trwaMin >= $granica)     return 'uwaga';
+    return 'dobry';
+}
+
+/**
+ * Zadania Agenta w toku z dołożoną oceną i czytelnym czasem.
+ * Zwraca [sekcja, kafelek]. Gdy msdb jest niedostępne, kafelek ma stan "brak".
+ */
+function zadaniaAgenta(PDO $pdo, array $prog): array
+{
+    $tytul = 'Zadania SQL Agenta w toku';
+    $opis  = 'Czas trwania porównany ze średnią udanych przebiegów z 30 dni. '
+           . 'Zadanie, które działa wielokrotnie dłużej niż zwykle, potrafi trzymać '
+           . 'transakcję i blokować czyszczenie logu (także tempdb).';
+    $nazwyOcen = ['dobry' => 'w normie', 'uwaga' => 'PONAD NORMĘ', 'alarm' => 'ALARM'];
+
+    try {
+        $wiersze = pobierz($pdo, Q_AGENT_TERAZ);
+    } catch (Throwable $e) {
+        return [
+            ['tytul' => $tytul, 'opis' => $opis, 'kolumny' => [], 'wiersze' => [],
+             'blad' => 'Brak odczytu z msdb (nadaj loginowi pulpitu rolę SQLAgentReaderRole): ' . $e->getMessage()],
+            ['etykieta' => 'Zadania Agenta ponad normę', 'wartosc' => null, 'jednostka' => '',
+             'stan' => 'brak', 'opis' => 'brak dostępu do msdb'],
+        ];
+    }
+
+    $ile = 0; $najgorszy = 'dobry'; $winny = '';
+    $rangi = ['dobry' => 0, 'uwaga' => 1, 'alarm' => 2];
+    foreach ($wiersze as $i => $w) {
+        $trwa = (int)$w['Trwa min'];
+        $sr   = $w['Srednio min'] !== null ? (float)$w['Srednio min'] : null;
+        $o    = ocenaZadania($trwa, $sr, $prog);
+        if ($o !== 'dobry') {
+            $ile++;
+            if ($rangi[$o] >= $rangi[$najgorszy]) { $najgorszy = $o; $winny = $w['Zadanie']; }
+        }
+        $wiersze[$i] = ['Ocena' => $nazwyOcen[$o], 'Zadanie' => $w['Zadanie'],
+                        'Trwa' => czytelnyCzas($trwa)] + $w;
+    }
+
+    return [
+        ['tytul' => $tytul, 'opis' => $opis,
+         'kolumny' => $wiersze ? array_keys($wiersze[0]) : [], 'wiersze' => $wiersze, 'blad' => null],
+        ['etykieta' => 'Zadania Agenta ponad normę', 'wartosc' => $ile, 'jednostka' => '',
+         'stan' => $najgorszy, 'opis' => $winny !== '' ? $winny : (count($wiersze) . ' w toku')],
+    ];
 }
 
 function stan($wartosc, $uwaga, $alarm, bool $mniejLepiej = true): string
@@ -397,7 +507,7 @@ SELECT TOP (30)
     DB_NAME(r.database_id)              AS [Baza],
     s.login_name                        AS [Login],
     s.host_name                         AS [Host],
-    LEFT(ISNULL(s.program_name, ''), 40) AS [Program],
+    LEFT(ISNULL(s.program_name, ''), 80) AS [Program],
     r.wait_type                         AS [Oczekiwanie],
     r.total_elapsed_time                AS [Trwa ms],
     r.cpu_time                          AS [CPU ms],
@@ -473,7 +583,7 @@ SELECT
     ISNULL(b.status, 'rozlaczona')        AS [Blokujacy stan],
     b.login_name                          AS [Blokujacy login],
     b.host_name                           AS [Blokujacy host],
-    LEFT(ISNULL(b.program_name, ''), 40)  AS [Blokujacy program],
+    LEFT(ISNULL(b.program_name, ''), 80)  AS [Blokujacy program],
     b.open_transaction_count              AS [Blokujacy otwarte transakcje],
     CASE WHEN b.session_id IS NULL THEN NULL
          ELSE DATEDIFF(SECOND, b.last_request_end_time, GETDATE()) END
@@ -523,6 +633,237 @@ WHERE r.blocking_session_id <> 0
 ORDER BY r.wait_time DESC;
 SQL;
 
+/*----------------------------------- LOGI, STARE TRANSAKCJE, ZADANIA AGENTA
+
+    Dodane w 10.4.0 po incydencie z grudnia 2026: zadanie Agenta Asseco
+    ("AgregatyCennikowe") wykonywało MERGE przez 5,5 doby, a jego wewnętrzna
+    transakcja sortowania w tempdb zablokowała czyszczenie logu, który urósł
+    do 386 GB. Nic z tego nie było widać na pulpicie:
+      - kafelek "Najdłuższe zapytanie" celowo pomija sesje SQLAgent,
+      - "Otwarte transakcje" łączyły się z sesjami (JOIN), więc transakcje
+        wewnętrzne bez sesji (sort_init, worktable) w ogóle nie trafiały na listę,
+      - zajętości logu nie pokazywało nic poza kolumną "Blokada logu".        */
+
+/*  Zajętość logu wg liczników wydajności — działa na każdej wersji SQL Server
+    (sys.dm_db_log_stats wymaga 2016 SP2) i nie wymaga przełączania baz.
+    Logi poniżej 64 MB są pomijane w kafelku: mały log naturalnie skacze
+    w okolice 70–80 % przed checkpointem i dawałby fałszywe alarmy.            */
+const Q_LOG_KAFEL = <<<SQL
+SELECT TOP (1)
+    p.baza, p.zajetosc, d.log_reuse_wait_desc AS powod
+FROM (
+    SELECT RTRIM(instance_name) AS baza,
+           MAX(CASE WHEN counter_name = 'Percent Log Used'      THEN cntr_value END) AS zajetosc,
+           MAX(CASE WHEN counter_name = 'Log File(s) Size (KB)' THEN cntr_value END) AS rozmiar_kb
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:Databases%'
+      AND counter_name IN ('Percent Log Used', 'Log File(s) Size (KB)')
+      AND instance_name NOT IN ('_Total', 'mssqlsystemresource')
+    GROUP BY instance_name
+) AS p
+JOIN sys.databases AS d ON d.name = p.baza
+WHERE p.rozmiar_kb >= 65536
+ORDER BY p.zajetosc DESC;
+SQL;
+
+const Q_LOGI = <<<SQL
+WITH p AS (
+    SELECT RTRIM(instance_name) AS baza,
+           MAX(CASE WHEN counter_name = 'Log File(s) Size (KB)'      THEN cntr_value END) AS rozmiar_kb,
+           MAX(CASE WHEN counter_name = 'Log File(s) Used Size (KB)' THEN cntr_value END) AS uzyte_kb,
+           MAX(CASE WHEN counter_name = 'Percent Log Used'           THEN cntr_value END) AS zajetosc
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:Databases%'
+      AND counter_name IN ('Log File(s) Size (KB)', 'Log File(s) Used Size (KB)', 'Percent Log Used')
+      AND instance_name NOT IN ('_Total', 'mssqlsystemresource')
+    GROUP BY instance_name
+),
+f AS (
+    -- Pierwszy plik logu bazy. Dla tempdb sys.master_files podaje rozmiar
+    -- startowy, ale przyrost i limit są tu właściwe — rozmiar bieżący
+    -- bierzemy z liczników (p).
+    SELECT mf.database_id, mf.growth, mf.is_percent_growth, mf.max_size,
+           vs.volume_mount_point, vs.available_bytes,
+           ROW_NUMBER() OVER (PARTITION BY mf.database_id ORDER BY mf.file_id) AS nr
+    FROM sys.master_files AS mf
+    JOIN sys.databases AS db ON db.database_id = mf.database_id AND db.state = 0
+    OUTER APPLY sys.dm_os_volume_stats(mf.database_id, mf.file_id) AS vs
+    WHERE mf.type = 1
+)
+SELECT
+    d.name                                                         AS [Baza],
+    CAST(p.rozmiar_kb / 1024.0 AS DECIMAL(18,0))                   AS [Log MB],
+    CAST(p.uzyte_kb / 1024.0 AS DECIMAL(18,0))                     AS [Uzyte MB],
+    p.zajetosc                                                     AS [Zajetosc %],
+    ISNULL(NULLIF(d.log_reuse_wait_desc, 'NOTHING'), '-')          AS [Blokada logu],
+    d.recovery_model_desc                                          AS [Model odzysku],
+    CASE WHEN f.growth = 0 THEN 'wyłączony'
+         WHEN f.is_percent_growth = 1 THEN CAST(f.growth AS VARCHAR(10)) + ' %'
+         ELSE CAST(CAST(f.growth * 8.0 / 1024 AS DECIMAL(18,0)) AS VARCHAR(20)) + ' MB' END
+                                                                   AS [Przyrost],
+    CASE WHEN f.max_size = -1 OR f.max_size >= 268435456 THEN 'bez limitu'
+         ELSE CAST(CAST(f.max_size * 8.0 / 1024 AS DECIMAL(18,0)) AS VARCHAR(20)) + ' MB' END
+                                                                   AS [Limit],
+    f.volume_mount_point                                           AS [Dysk],
+    CAST(f.available_bytes / 1073741824.0 AS DECIMAL(18,1))        AS [Wolne na dysku GB],
+    STUFF(
+        CASE WHEN d.log_reuse_wait_desc = 'ACTIVE_TRANSACTION' AND p.zajetosc >= 50
+             THEN '; otwarta transakcja trzyma log — zobacz Aktywność' ELSE '' END
+      + CASE WHEN f.growth = 0 THEN '; przyrost wyłączony' ELSE '' END
+      + CASE WHEN f.is_percent_growth = 1 THEN '; przyrost procentowy' ELSE '' END
+      + CASE WHEN f.max_size NOT IN (-1) AND f.max_size < 268435456
+              AND p.rozmiar_kb >= f.max_size * 8 * 0.9 THEN '; blisko limitu' ELSE '' END
+      + CASE WHEN f.available_bytes < 10737418240 THEN '; mało miejsca na dysku' ELSE '' END,
+        1, 2, '')                                                  AS [Uwagi]
+FROM sys.databases AS d
+JOIN p ON p.baza = d.name
+LEFT JOIN f ON f.database_id = d.database_id AND f.nr = 1
+ORDER BY p.zajetosc DESC, p.rozmiar_kb DESC;
+SQL;
+
+/*  Najstarsza transakcja, która zapisuje do logu. Warunek
+    database_transaction_begin_time IS NOT NULL odcina transakcje wewnętrzne,
+    które nic nie zapisały (np. LobStorageProviderSession sprzed tygodni) —
+    tylko te z zapisem trzymają log.                                          */
+const Q_TRANSAKCJA_KAFEL = <<<SQL
+SELECT TOP (1)
+    DB_NAME(dt.database_id)                                            AS baza,
+    DATEDIFF(MINUTE, dt.database_transaction_begin_time, GETDATE())    AS minuty
+FROM sys.dm_tran_database_transactions AS dt
+WHERE dt.database_transaction_begin_time IS NOT NULL
+  AND dt.database_id <> 32767
+ORDER BY dt.database_transaction_begin_time;
+SQL;
+
+/*  Pełna lista najstarszych transakcji. Bez JOIN z sesjami: transakcje
+    wewnętrzne (sort_init, worktable) i osierocone transakcje DTC nie mają
+    wiersza w sys.dm_tran_session_transactions. Sesję odzyskujemy wtedy
+    z sys.dm_tran_locks (request_owner_id = transaction_id); -2 oznacza
+    osieroconą transakcję rozproszoną.                                         */
+const Q_TRANSAKCJE_NAJSTARSZE = <<<SQL
+WITH t AS (
+    SELECT TOP (25)
+        dt.transaction_id, dt.database_id, dt.database_transaction_begin_time,
+        dt.database_transaction_log_bytes_used + dt.database_transaction_log_bytes_reserved AS log_b
+    FROM sys.dm_tran_database_transactions AS dt
+    WHERE dt.database_transaction_begin_time IS NOT NULL
+      AND dt.database_id <> 32767
+    ORDER BY dt.database_transaction_begin_time
+),
+lk AS (
+    SELECT request_owner_id, MIN(request_session_id) AS sid
+    FROM sys.dm_tran_locks
+    WHERE request_owner_type = N'TRANSACTION'
+      AND request_owner_id IN (SELECT transaction_id FROM t)
+    GROUP BY request_owner_id
+)
+SELECT
+    DB_NAME(t.database_id)                                             AS [Baza],
+    CONVERT(VARCHAR(19), t.database_transaction_begin_time, 120)       AS [Zapis do logu od],
+    DATEDIFF(MINUTE, t.database_transaction_begin_time, GETDATE())     AS [Trwa min],
+    CAST(t.log_b / 1048576.0 AS DECIMAL(18,1))                         AS [Log MB],
+    CASE WHEN ROW_NUMBER() OVER (PARTITION BY t.database_id
+                                 ORDER BY t.database_transaction_begin_time) = 1
+              AND d.log_reuse_wait_desc = 'ACTIVE_TRANSACTION'
+         THEN 'TAK' ELSE '' END                                        AS [Blokuje czyszczenie logu],
+    at.name                                                            AS [Nazwa transakcji],
+    CASE at.transaction_type WHEN 1 THEN 'odczyt/zapis' WHEN 2 THEN 'tylko odczyt'
+         WHEN 3 THEN 'systemowa' WHEN 4 THEN 'rozproszona (DTC)' ELSE '-' END
+                                                                       AS [Rodzaj],
+    COALESCE(st.session_id, lk.sid)                                    AS [Sesja],
+    CASE WHEN st.session_id IS NOT NULL THEN 'transakcja sesji'
+         WHEN lk.sid = -2             THEN 'osierocona DTC'
+         WHEN lk.sid IS NOT NULL      THEN 'wewnętrzna zapytania'
+         ELSE 'wewnętrzna, bez sesji' END                              AS [Powiazanie],
+    s.login_name                                                       AS [Login],
+    s.host_name                                                        AS [Host],
+    LEFT(ISNULL(s.program_name, ''), 80)                               AS [Program],
+    r.status                                                           AS [Status],
+    r.command                                                          AS [Komenda],
+    LEFT(LTRIM(REPLACE(REPLACE(REPLACE(ISNULL(qt.text, ''),
+        CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' ')), 300)           AS [Ostatnie zapytanie]
+FROM t
+JOIN sys.databases AS d ON d.database_id = t.database_id
+LEFT JOIN sys.dm_tran_active_transactions AS at ON at.transaction_id = t.transaction_id
+LEFT JOIN sys.dm_tran_session_transactions AS st ON st.transaction_id = t.transaction_id
+LEFT JOIN lk ON lk.request_owner_id = t.transaction_id
+LEFT JOIN sys.dm_exec_sessions AS s ON s.session_id = COALESCE(st.session_id, lk.sid)
+LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id
+OUTER APPLY (
+    SELECT TOP (1) c.most_recent_sql_handle
+    FROM sys.dm_exec_connections AS c
+    WHERE c.session_id = s.session_id
+    ORDER BY c.connect_time DESC
+) AS c
+OUTER APPLY sys.dm_exec_sql_text(COALESCE(r.sql_handle, c.most_recent_sql_handle)) AS qt
+ORDER BY t.database_transaction_begin_time;
+SQL;
+
+/*  Zadania SQL Agenta w toku z czasem trwania porównanym do historii
+    (udane przebiegi z ostatnich 30 dni). Historia liczona tylko dla zadań,
+    które właśnie działają — sysjobhistory bywa duża. Ocenę (w normie /
+    ponad normę / alarm) dokłada PHP, bo progi są w konfiguracji.             */
+const Q_AGENT_TERAZ = <<<SQL
+WITH teraz AS (
+    SELECT ja.job_id, ja.start_execution_date
+    FROM msdb.dbo.sysjobactivity AS ja
+    WHERE ja.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+      AND ja.start_execution_date IS NOT NULL
+      AND ja.stop_execution_date IS NULL
+),
+hist AS (
+    SELECT h.job_id,
+           COUNT(*)                      AS przebiegi,
+           AVG(CAST(x.sek AS BIGINT))    AS sr_s,
+           MAX(x.sek)                    AS max_s
+    FROM msdb.dbo.sysjobhistory AS h
+    CROSS APPLY (SELECT (h.run_duration / 10000) * 3600
+                      + (h.run_duration / 100 % 100) * 60
+                      +  h.run_duration % 100 AS sek) AS x
+    WHERE h.step_id = 0 AND h.run_status = 1
+      AND h.job_id IN (SELECT job_id FROM teraz)
+      AND h.run_date >= CONVERT(INT, CONVERT(CHAR(8), DATEADD(DAY, -30, GETDATE()), 112))
+    GROUP BY h.job_id
+)
+SELECT
+    j.name                                                         AS [Zadanie],
+    CONVERT(VARCHAR(19), t.start_execution_date, 120)              AS [Start],
+    DATEDIFF(MINUTE, t.start_execution_date, GETDATE())            AS [Trwa min],
+    CAST(h.sr_s  / 60.0 AS DECIMAL(10,1))                          AS [Srednio min],
+    CAST(h.max_s / 60.0 AS DECIMAL(10,1))                          AS [Najdluzej min],
+    ISNULL(h.przebiegi, 0)                                         AS [Przebiegi 30 dni],
+    CASE WHEN CHARINDEX(': Step ', s.program_name) > 0
+         THEN REPLACE(SUBSTRING(s.program_name, CHARINDEX(': Step ', s.program_name) + 7, 10), ')', '')
+         END                                                       AS [Krok],
+    s.session_id                                                   AS [Sesja],
+    r.status                                                       AS [Status],
+    r.command                                                      AS [Komenda],
+    r.wait_type                                                    AS [Oczekiwanie],
+    r.cpu_time                                                     AS [CPU ms],
+    r.logical_reads                                                AS [Odczyty],
+    LEFT(LTRIM(REPLACE(REPLACE(REPLACE(ISNULL(qt.text, ''),
+        CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' ')), 300)       AS [Instrukcja]
+FROM teraz AS t
+JOIN msdb.dbo.sysjobs AS j ON j.job_id = t.job_id
+LEFT JOIN hist AS h ON h.job_id = t.job_id
+OUTER APPLY (
+    SELECT TOP (1) s2.session_id, s2.program_name
+    FROM sys.dm_exec_sessions AS s2
+    WHERE s2.program_name LIKE 'SQLAgent - TSQL JobStep (Job '
+                               + CONVERT(VARCHAR(34), CONVERT(BINARY(16), t.job_id), 1) + '%'
+    ORDER BY s2.login_time DESC
+) AS s
+LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id
+OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS qt
+ORDER BY t.start_execution_date;
+SQL;
+
+// Mapa kodów zadań na nazwy — do podmiany "SQLAgent - TSQL JobStep (Job 0x…)".
+const Q_AGENT_NAZWY = <<<SQL
+SELECT CONVERT(VARCHAR(34), CONVERT(BINARY(16), job_id), 1) AS kod, name AS nazwa
+FROM msdb.dbo.sysjobs;
+SQL;
+
 /*------------------------------------------------------- AKTYWNOŚĆ UŻYTKOWNIKÓW */
 
 const Q_UZ_PODSUMOWANIE = <<<SQL
@@ -552,7 +893,7 @@ const Q_UZ_STACJE = <<<SQL
 SELECT
     s.login_name                                                     AS [Login],
     ISNULL(s.host_name, '(brak)')                                    AS [Stacja],
-    LEFT(ISNULL(s.program_name, '(brak)'), 60)                       AS [Aplikacja],
+    LEFT(ISNULL(s.program_name, '(brak)'), 80)                       AS [Aplikacja],
     ISNULL(DB_NAME(s.database_id), '-')                              AS [Baza],
     COUNT(*)                                                         AS [Sesje],
     SUM(CASE WHEN r.session_id IS NOT NULL THEN 1 ELSE 0 END)        AS [Pracuje teraz],
@@ -581,7 +922,7 @@ SELECT TOP (40)
     r.cpu_time                          AS [CPU ms],
     r.logical_reads                     AS [Odczyty],
     r.open_transaction_count            AS [Transakcje],
-    LEFT(ISNULL(s.program_name, ''), 40) AS [Program],
+    LEFT(ISNULL(s.program_name, ''), 80) AS [Program],
     LEFT(LTRIM(REPLACE(REPLACE(REPLACE(
         SUBSTRING(qt.text, (r.statement_start_offset / 2) + 1,
             ((CASE r.statement_end_offset WHEN -1 THEN DATALENGTH(qt.text)
@@ -609,7 +950,7 @@ SELECT
         WHEN 4 THEN 'commit 2PC' WHEN 5 THEN 'przygotowana'
         WHEN 6 THEN 'zatwierdzona' WHEN 7 THEN 'wycofywana'
         WHEN 8 THEN 'wycofana' ELSE 'inna' END                     AS [Stan],
-    LEFT(ISNULL(s.program_name, ''), 40)                           AS [Program],
+    LEFT(ISNULL(s.program_name, ''), 80)                           AS [Program],
     LEFT(LTRIM(REPLACE(REPLACE(qt.text, CHAR(13), ' '), CHAR(10), ' ')), 300) AS [Ostatnie zapytanie]
 FROM sys.dm_tran_active_transactions AS tat
 JOIN sys.dm_tran_session_transactions AS tst ON tst.transaction_id = tat.transaction_id
@@ -638,7 +979,7 @@ SELECT
          * 8.0 / 1024 AS DECIMAL(18,1))                                       AS [Obiekty uzytkownika MB],
     CAST(SUM(su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count)
          * 8.0 / 1024 AS DECIMAL(18,1))                                       AS [Obiekty wewnetrzne MB],
-    LEFT(ISNULL(MAX(s.program_name), ''), 40)                                 AS [Program]
+    LEFT(ISNULL(MAX(s.program_name), ''), 80)                                 AS [Program]
 FROM tempdb.sys.dm_db_session_space_usage AS su
 JOIN sys.dm_exec_sessions AS s ON s.session_id = su.session_id
 WHERE s.is_user_process = 1
@@ -654,7 +995,7 @@ SELECT
     ISNULL(c.client_net_address, '-')                              AS [Adres klienta],
     ISNULL(s.host_name, '(brak)')                                  AS [Stacja],
     s.login_name                                                   AS [Login],
-    LEFT(ISNULL(s.program_name, '(brak)'), 60)                     AS [Aplikacja],
+    LEFT(ISNULL(s.program_name, '(brak)'), 80)                     AS [Aplikacja],
     -- UWAGA: client_interface_name jest kolumną sys.dm_exec_sessions,
     -- a NIE sys.dm_exec_connections. Do 10.1.0 stał tu alias "c", przez co
     -- cała sekcja kończyła się błędem 207 (Invalid column name).
@@ -688,7 +1029,7 @@ SELECT
     s.logical_reads                     AS [Odczyty],
     s.open_transaction_count            AS [Transakcje],
     CASE WHEN r.session_id IS NOT NULL THEN r.total_elapsed_time ELSE NULL END AS [Trwa ms],
-    LEFT(ISNULL(s.program_name, ''), 40) AS [Aplikacja],
+    LEFT(ISNULL(s.program_name, ''), 80) AS [Aplikacja],
     LEFT(LTRIM(REPLACE(REPLACE(ISNULL(qt.text, ''), CHAR(13), ' '), CHAR(10), ' ')), 300) AS [Zapytanie]
 FROM sys.dm_exec_sessions AS s
 LEFT JOIN sys.dm_exec_connections AS c ON c.session_id = s.session_id
@@ -724,7 +1065,7 @@ SELECT TOP (40)
     r.cpu_time                          AS [CPU ms],
     r.logical_reads                     AS [Odczyty],
     r.granted_query_memory * 8 / 1024   AS [Pamiec MB],
-    LEFT(ISNULL(s.program_name, ''), 40) AS [Aplikacja],
+    LEFT(ISNULL(s.program_name, ''), 80) AS [Aplikacja],
     LEFT(LTRIM(REPLACE(REPLACE(REPLACE(
         SUBSTRING(qt.text, (r.statement_start_offset / 2) + 1,
             ((CASE r.statement_end_offset WHEN -1 THEN DATALENGTH(qt.text)
@@ -753,7 +1094,7 @@ SELECT TOP (60)
     CONVERT(VARCHAR(19), s.last_request_start_time, 120) AS [Start ostatniego],
     CONVERT(VARCHAR(19), s.last_request_end_time, 120)   AS [Koniec ostatniego],
     DATEDIFF(SECOND, s.last_request_end_time, GETDATE()) AS [Bezczynna s],
-    LEFT(ISNULL(s.program_name, ''), 40) AS [Aplikacja],
+    LEFT(ISNULL(s.program_name, ''), 80) AS [Aplikacja],
     LEFT(LTRIM(REPLACE(REPLACE(REPLACE(ISNULL(qt.text, ''),
         CHAR(13), ' '), CHAR(10), ' '), CHAR(9), ' ')), 400) AS [Ostatnie zapytanie]
 FROM sys.dm_exec_sessions AS s
@@ -917,7 +1258,22 @@ function historiaPrzedzial(int $godzin): int
 
 function historiaGodzinowa(PDO $pdo, string $baza): array
 {
-    $sql = "SELECT TOP (48)
+    // Kolumny logu doszły w 10.4.0 (skrypt 08). Na instalacjach, gdzie skryptu
+    // jeszcze nie uruchomiono ponownie, widok ich nie ma — wtedy wersja bez nich.
+    try {
+        return pobierz($pdo, str_replace(
+            "najdluzsze_zapytanie_sek AS [Najdl. zapytanie s]",
+            "najdluzsze_zapytanie_sek AS [Najdl. zapytanie s],
+                log_tempdb_max_proc AS [Log tempdb max %], log_max_proc AS [Log max %]",
+            historiaGodzinowaSql($baza)));
+    } catch (Throwable $e) {
+        return pobierz($pdo, historiaGodzinowaSql($baza));
+    }
+}
+
+function historiaGodzinowaSql(string $baza): string
+{
+    return "SELECT TOP (48)
                 CONVERT(VARCHAR(10), data, 120) AS [Data],
                 RIGHT('0' + CAST(godzina AS VARCHAR(2)), 2) + ':00' AS [Godzina],
                 cpu_sql_srednio AS [CPU sr %], cpu_sql_max AS [CPU max %],
@@ -928,7 +1284,6 @@ function historiaGodzinowa(PDO $pdo, string $baza): array
                 najdluzsze_zapytanie_sek AS [Najdl. zapytanie s]
             FROM [$baza].dbo.vw_ObciazenieGodzinowe
             ORDER BY [Data] DESC, godzina DESC;";
-    return pobierz($pdo, $sql);
 }
 
 /*----------------------------------------------------------------- LOGOWANIE */
@@ -1030,6 +1385,43 @@ if (($_GET['akcja'] ?? '') === 'dane') {
                  'stan' => 'neutralny'],
             ];
 
+            // --- logi, najstarsza transakcja, zadania Agenta (10.4.0) ---
+            // Każde w osobnym try: brak uprawnień do jednego nie gasi pozostałych.
+            try {
+                $lg = pobierz($pdo, Q_LOG_KAFEL)[0] ?? null;
+            } catch (Throwable $e) { $lg = null; }
+            $logStan = $lg ? stan((int)$lg['zajetosc'], $prog['log_uwaga'], $prog['log_alarm']) : 'brak';
+            $odp['kafelki'][] = ['etykieta' => 'Log transakcji (najgorsza baza)',
+                'wartosc' => $lg['zajetosc'] ?? null, 'jednostka' => '%', 'stan' => $logStan,
+                'opis' => $lg ? $lg['baza'] . (($lg['powod'] ?? 'NOTHING') !== 'NOTHING' ? ' · ' . $lg['powod'] : '') : ''];
+
+            try {
+                $tr = pobierz($pdo, Q_TRANSAKCJA_KAFEL)[0] ?? null;
+            } catch (Throwable $e) { $tr = false; }
+            $trMin = $tr ? (int)$tr['minuty'] : ($tr === null ? 0 : null);
+            $trStan = $trMin === null ? 'brak' : stan($trMin, $prog['transakcja_uwaga'], $prog['transakcja_alarm']);
+            $odp['kafelki'][] = ['etykieta' => 'Najstarsza transakcja', 'wartosc' => $trMin,
+                'jednostka' => 'min', 'stan' => $trStan,
+                'opis' => $tr ? czytelnyCzas($trMin) . ' · ' . $tr['baza'] : ''];
+
+            [$agentSekcja, $agentKafel] = zadaniaAgenta($pdo, $prog);
+            $odp['kafelki'][] = $agentKafel;
+
+            // Gdy któryś z nowych kafelków świeci, szczegóły od razu na Przeglądzie.
+            if ($agentKafel['stan'] === 'uwaga' || $agentKafel['stan'] === 'alarm') {
+                $odp['sekcje'][] = $agentSekcja;
+            }
+            if ($trStan === 'uwaga' || $trStan === 'alarm') {
+                $odp['sekcje'][] = sekcja($pdo, 'Najstarsze transakcje',
+                    'Transakcja oznaczona "Blokuje czyszczenie logu" to ta, przez którą log rośnie. '
+                    . 'Przed KILL sprawdź kolumnę Log MB — tyle trzeba będzie wycofać.',
+                    Q_TRANSAKCJE_NAJSTARSZE);
+            }
+            if ($logStan === 'uwaga' || $logStan === 'alarm') {
+                $odp['sekcje'][] = sekcja($pdo, 'Logi transakcji',
+                    'Zajętość, powód blokady i ustawienia plików logu.', Q_LOGI);
+            }
+
             $odp['sekcje'][] = sekcja($pdo, 'Dominujące oczekiwania',
                 'Narastająco od startu instancji, z pominięciem oczekiwań bezczynnych. Do diagnozy "tu i teraz" użyj pomiaru różnicowego ze skryptu 04.',
                 qWaity($KONFIG['pomijaj_oczekiwania'] ?? []));
@@ -1044,10 +1436,20 @@ if (($_GET['akcja'] ?? '') === 'dane') {
                 . 'transakcji oznacza, że aplikacja nie zatwierdziła zmian — wtedy kolumna '
                 . '"Blokujacy ostatnie zapytanie" pokazuje, co ta sesja zrobiła przed zaśnięciem.',
                 Q_BLOKADY);
+            $odp['sekcje'][] = zadaniaAgenta($pdo, $prog)[0];
+            $odp['sekcje'][] = sekcja($pdo, 'Najstarsze transakcje',
+                'Wszystkie transakcje zapisujące do logu, także wewnętrzne (sortowania, tabele robocze) '
+                . 'i osierocone DTC — tych nie ma w liście transakcji wg użytkownika. '
+                . '"Blokuje czyszczenie logu" = TAK wskazuje winowajcę rosnącego logu.',
+                Q_TRANSAKCJE_NAJSTARSZE);
 
         } elseif ($widok === 'io') {
             $odp['sekcje'][] = sekcja($pdo, 'Opóźnienia plików baz danych',
                 'Średnia od startu instancji. Dane poniżej 10 ms, log poniżej 5 ms.', Q_IO);
+            $odp['sekcje'][] = sekcja($pdo, 'Logi transakcji',
+                'Zajętość według liczników wydajności, powód blokady czyszczenia, przyrost, limit '
+                . 'i wolne miejsce na dysku z plikiem logu. "bez limitu" przy małym zapasie na dysku '
+                . 'oznacza, że jedna transakcja może zapełnić cały dysk.', Q_LOGI);
             $odp['sekcje'][] = sekcja($pdo, 'Bazy danych',
                 'Rozmiary plików i model odzyskiwania.', Q_BAZY);
 
@@ -1302,6 +1704,8 @@ canvas{display:block;width:100%;height:190px}
 .kafel[data-stan="alarm"]::before{background:var(--alarm)}
 .kafel[data-stan="alarm"] .liczba{color:var(--alarm)}
 .kafel[data-stan="uwaga"] .liczba{color:var(--uwaga)}
+.kafel .podpis{font:10.5px/1.3 var(--mono);color:var(--atrament-2);margin-top:4px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* --- pasek filtrowania --- */
 .filtr{
@@ -1590,6 +1994,7 @@ function kafelki(lista) {
     <div class="kafel" data-stan="${esc(k.stan)}">
       <div class="etykieta">${esc(k.etykieta)}</div>
       <div class="liczba">${liczba(k.wartosc)}<span class="jedn">${esc(k.jednostka)}</span></div>
+      ${k.opis ? `<div class="podpis" title="${esc(k.opis)}">${esc(k.opis)}</div>` : ''}
     </div>`).join('') + '</div>';
 }
 
@@ -1607,10 +2012,16 @@ function tabela(s, indeks) {
 
   const kol = s.kolumny.length ? s.kolumny : Object.keys(s.wiersze[0]);
   const dlugie = k => /zapytanie|instrukcja|zasob|znaczenie|program|aplikacja/i.test(k);
+  // Komórki, które same w sobie są sygnałem problemu — pokazywane na czerwono.
+  const wyroznij = (k, v) => (k === 'Ocena' && v && v !== 'w normie')
+    || (k === 'Blokuje czyszczenie logu' && v === 'TAK')
+    || (k === 'Uwagi' && v)
+    || (k === 'Powiazanie' && v === 'osierocona DTC');
 
   const body = s.wiersze.map(r => '<tr>' + kol.map(k => {
     const v = r[k];
     if (dlugie(k)) return `<td class="sql" title="kliknij, aby rozwinąć">${esc(v)}</td>`;
+    if (wyroznij(k, v)) return `<td><em>${esc(v)}</em></td>`;
     if (jestLiczba(v)) return `<td class="liczba">${liczba(v)}</td>`;
     return `<td>${esc(v ?? '—')}</td>`;
   }).join('') + '</tr>').join('');

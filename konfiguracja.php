@@ -525,7 +525,18 @@ $nowaDlaS = isset($_GET['nowa_dla'])  ? (int)$_GET['nowa_dla'] : 0;
       <label>Blokady — uwaga  <input name="prog_blokady_uwaga" type="number" value="<?= h($ust['prog_blokady_uwaga']) ?>"></label>
       <label>Blokady — alarm  <input name="prog_blokady_alarm" type="number" value="<?= h($ust['prog_blokady_alarm']) ?>"></label>
       <label>Długie zapytanie (ms) <input name="prog_dlugie_zapytanie" type="number" value="<?= h($ust['prog_dlugie_zapytanie']) ?>"></label>
+      <label>Log transakcji — uwaga (%) <input name="prog_log_uwaga" type="number" min="1" max="100" value="<?= h($ust['prog_log_uwaga']) ?>"></label>
+      <label>Log transakcji — alarm (%) <input name="prog_log_alarm" type="number" min="1" max="100" value="<?= h($ust['prog_log_alarm']) ?>"></label>
+      <label>Najstarsza transakcja — uwaga (min) <input name="prog_transakcja_uwaga" type="number" min="1" value="<?= h($ust['prog_transakcja_uwaga']) ?>"></label>
+      <label>Najstarsza transakcja — alarm (min) <input name="prog_transakcja_alarm" type="number" min="1" value="<?= h($ust['prog_transakcja_alarm']) ?>"></label>
+      <label>Zadanie Agenta — krotność średniej <input name="prog_agent_krotnosc" type="number" min="1" step="0.5" value="<?= h($ust['prog_agent_krotnosc']) ?>"></label>
+      <label>Zadanie Agenta — minimum (min) <input name="prog_agent_minimum" type="number" min="1" value="<?= h($ust['prog_agent_minimum']) ?>"></label>
     </div>
+    <p class="podpowiedz">Zadanie Agenta jest „ponad normą”, gdy działa dłużej niż krotność jego
+       średniego czasu z ostatnich 30 dni i jednocześnie dłużej niż minimum. Alarm włącza się
+       przy dwukrotności tej granicy. Zadanie bez historii jest oceniane wyłącznie
+       względem czterokrotności minimum. Odczyt wymaga dostępu do <code>msdb</code>
+       (rola SQLAgentReaderRole albo db_datareader w msdb).</p>
 
     <h3>Dostęp</h3>
     <div class="siatka">

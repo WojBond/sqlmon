@@ -2,6 +2,7 @@
 
 Zestaw skryptów diagnostycznych do wklejania w oknie zapytań SSMS 22 plus kolektor historii metryk.
 Wymagania: uprawnienie `VIEW SERVER STATE`, SQL Server 2016 lub nowszy (testowane pod 2019/2022/2025).
+Kontrola zadań SQL Agenta (pulpit i skrypt 10) wymaga odczytu z `msdb` — rola `SQLAgentReaderRole` dla loginu pulpitu. Bez niej pozostałe sekcje działają normalnie.
 
 ---
 
@@ -19,6 +20,7 @@ Wymagania: uprawnienie `VIEW SERVER STATE`, SQL Server 2016 lub nowszy (testowan
 | `07_query_store.sql` | Historia zapytań przetrwająca restart, regresje planów, profil dobowy | Po włączeniu Query Store |
 | `08_kolektor_historii.sql` | Baza `DBA_Monitoring` + procedura + job Agenta co minutę | **Jednorazowo — instalacja** |
 | `09_kolektor_zapytan_xe.sql` | Sesja Extended Events `sqlmon_zapytania` — kto uruchomił długie zapytanie | Jednorazowo, jeśli chcesz historię wg użytkownika |
+| `10_logi_transakcje_agent.sql` | Zajętość logów, najstarsze transakcje (także wewnętrzne i DTC), zadania Agenta ponad normę, polecenia naprawcze | Gdy log rośnie lub pojawia się „log is full due to ACTIVE_TRANSACTION” |
 | `sqlmon.php` | Pulpit webowy (XAMPP). Te same metryki co skrypty, odświeżane automatycznie | Codzienny podgląd; instrukcja w PDF |
 | `index.php` | Strona startowa: kafelek na serwer, wiersz na instancję | Punkt wejścia — od niego zaczynasz |
 | `konfiguracja.php` | GUI: serwery, instancje, loginy, hasła, progi. Dane w SQLite | Przy wdrożeniu i każdej zmianie instancji |

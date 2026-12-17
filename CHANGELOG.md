@@ -3,6 +3,57 @@
 Numer wersji ma jedno źródło prawdy: stała `APP_VERSION` w `sqlmon.php`.
 Nazwa paczki jest z niej generowana przez `zbuduj_paczke.sh`.
 
+## 10.4.0
+
+### Logi transakcji, stare transakcje i zadania Agenta
+
+Powód: w grudniu 2026 zadanie Agenta `[SOFTLAB][STD] AgregatyCennikowe`
+wykonywało `MERGE` przez 5,5 doby. Jego wewnętrzna transakcja sortowania
+w tempdb (`sort_init`) zablokowała czyszczenie logu tempdb, który urósł
+do 386 GB, a program płacowy dostawał błąd *„transaction log for database
+'tempdb' is full due to 'ACTIVE_TRANSACTION'”*. Pulpit niczego nie pokazał:
+kafelek „Najdłuższe zapytanie” celowo pomija sesje SQLAgent, a lista otwartych
+transakcji łączyła się z sesjami (JOIN), więc transakcje wewnętrzne bez sesji
+w ogóle na nią nie trafiały.
+
+- **Trzy nowe kafelki na Przeglądzie** (z podpisem, której bazy lub zadania
+  dotyczą):
+  - *Log transakcji (najgorsza baza)* — % zajętości z liczników wydajności,
+    z powodem blokady czyszczenia. Logi poniżej 64 MB są pomijane, bo mały log
+    naturalnie skacze przed checkpointem.
+  - *Najstarsza transakcja* — minuty od pierwszego zapisu do logu, liczone ze
+    wszystkich transakcji, także wewnętrznych. Transakcje, które nic nie
+    zapisały (np. `LobStorageProviderSession` sprzed tygodni), są pomijane —
+    nie trzymają logu.
+  - *Zadania Agenta ponad normę* — zadania działające dłużej niż krotność ich
+    średniego czasu z 30 dni (domyślnie 3×, ale nie krócej niż 15 min).
+    Alarm przy dwukrotności tej granicy. Zadanie bez historii: 4 × minimum.
+- Gdy któryś z tych kafelków świeci, szczegóły pokazują się od razu pod
+  kafelkami na Przeglądzie.
+- **Aktywność:** nowe sekcje „Zadania SQL Agenta w toku” (ocena, czas, średnia,
+  maksimum, krok, sesja, instrukcja) i „Najstarsze transakcje”. Sesja
+  transakcji wewnętrznej jest odzyskiwana z `sys.dm_tran_locks`; sesja `-2`
+  oznaczana jako osierocona DTC. Kolumna „Blokuje czyszczenie logu” wskazuje
+  winowajcę rosnącego logu.
+- **Dyski i bazy:** sekcja „Logi transakcji” — rozmiar, zajętość, powód
+  blokady, model odzysku, przyrost, limit, dysk i wolne miejsce, uwagi
+  (przyrost wyłączony lub procentowy, blisko limitu, mało miejsca na dysku).
+- **Nazwa zadania Agenta zamiast kodu:** `SQLAgent - TSQL JobStep (Job 0x… :
+  Step 1)` jest zamieniane na `Agent: <nazwa> · krok 1` we wszystkich
+  tabelach. Kolumny programu poszerzone do 80 znaków, żeby kod się mieścił.
+- **Strona startowa** liczy stan instancji także z trzech nowych kafelków.
+- **Konfiguracja:** progi logu (70 / 90 %), najstarszej transakcji
+  (30 / 120 min) i zadań Agenta (krotność 3, minimum 15 min).
+- **Skrypt 08:** kolumny `log_tempdb_proc` i `log_max_proc` w
+  `Snapshot_Serwer` (dokładane bez utraty historii) oraz w widoku godzinowym.
+  Tabela „Obciążenie w rozbiciu na godziny” pokazuje je po ponownym
+  uruchomieniu skryptu; wcześniej działa jak dotąd.
+- **Nowy skrypt 10_logi_transakcje_agent.sql** — te same kontrole w SSMS
+  plus `DBCC OPENTRAN` i zakomentowane polecenia naprawcze.
+
+Wymaga odczytu z `msdb` (rola `SQLAgentReaderRole`) dla kontroli zadań
+Agenta; bez niej kafelek ma stan „brak”, a reszta działa normalnie.
+
 ## 10.3.0
 
 ### Historia obciążenia: osobne wykresy CPU i sesji
