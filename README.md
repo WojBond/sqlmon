@@ -2,6 +2,7 @@
 
 Zestaw skryptów diagnostycznych do wklejania w oknie zapytań SSMS 22 plus kolektor historii metryk.
 Wymagania: uprawnienie `VIEW SERVER STATE`, SQL Server 2016 lub nowszy (testowane pod 2019/2022/2025).
+Zakładka „Dyski i bazy” korzysta z `sys.master_files`, więc login pulpitu potrzebuje też `GRANT VIEW ANY DEFINITION`. Bez tego listy plików i baz są puste.
 Kontrola zadań SQL Agenta (pulpit i skrypt 10) czyta bezpośrednio tabele `msdb`. Role `SQLAgentReaderRole`/`SQLAgentUserRole` dają dostęp tylko do procedur i widoków Agenta, nie do tych tabel, więc nie wystarczą. Nadaj loginowi pulpitu (użytkownik w `msdb` musi istnieć) odczyt czterech tabel albo rolę `db_datareader` w `msdb`. Bez tego pozostałe sekcje działają normalnie.
 
 ```sql
