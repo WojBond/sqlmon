@@ -317,6 +317,30 @@ function zadaniaAgenta(PDO $pdo, array $prog): array
     ];
 }
 
+/**
+ * Opóźnienia plików z oceną według progów latencji z konfiguracji.
+ * Liczy się gorszy z dwóch czasów. Kierunek z mniej niż 1000 operacji jest
+ * pomijany, bo kilka przypadkowych operacji daje wysoką, nic nieznaczącą średnią.
+ * Bez żadnego miarodajnego kierunku ocena jest pusta (na ekranie kreska).
+ */
+function opoznieniaPlikow(array $sekcja, array $prog): array
+{
+    if ($sekcja['blad'] !== null || !$sekcja['wiersze']) return $sekcja;
+
+    $nazwyOcen = ['dobry' => 'w normie', 'uwaga' => 'UWAGA', 'alarm' => 'ALARM'];
+    foreach ($sekcja['wiersze'] as $i => $w) {
+        $czasy = [];
+        if ((int)$w['Odczyty'] >= 1000 && $w['Odczyt ms'] !== null) $czasy[] = (float)$w['Odczyt ms'];
+        if ((int)$w['Zapisy'] >= 1000 && $w['Zapis ms'] !== null)   $czasy[] = (float)$w['Zapis ms'];
+        $ocena = $czasy
+            ? $nazwyOcen[stan(max($czasy), $prog['latencja_uwaga'], $prog['latencja_alarm'])]
+            : null;
+        $sekcja['wiersze'][$i] = ['Ocena' => $ocena] + $w;
+    }
+    $sekcja['kolumny'] = array_keys($sekcja['wiersze'][0]);
+    return $sekcja;
+}
+
 function stan($wartosc, $uwaga, $alarm, bool $mniejLepiej = true): string
 {
     if ($wartosc === null) return 'brak';
@@ -1510,8 +1534,11 @@ if (($_GET['akcja'] ?? '') === 'dane') {
                 Q_TRANSAKCJE_NAJSTARSZE);
 
         } elseif ($widok === 'io') {
-            $odp['sekcje'][] = sekcja($pdo, 'Opóźnienia plików baz danych',
-                'Średnia od startu instancji. Dane poniżej 10 ms, log poniżej 5 ms.', Q_IO);
+            $odp['sekcje'][] = opoznieniaPlikow(sekcja($pdo, 'Opóźnienia plików baz danych',
+                'Średnia od startu instancji. Dobry wynik: dane poniżej 10 ms, log poniżej 5 ms. '
+                . 'Ocena według progów z konfiguracji (uwaga od ' . $prog['latencja_uwaga']
+                . ' ms, alarm od ' . $prog['latencja_alarm'] . ' ms), liczona od 1000 operacji.',
+                Q_IO), $prog);
             $odp['sekcje'][] = sekcja($pdo, 'Logi transakcji',
                 'Zajętość według liczników wydajności, powód blokady czyszczenia, przyrost, limit '
                 . 'i wolne miejsce na dysku z plikiem logu. "bez limitu" przy małym zapasie na dysku '
@@ -1651,6 +1678,11 @@ foreach ($KONFIG['serwery'] as $id => $cfg) {
     if ($SERWER_ID && $cfg['serwer_id'] !== $SERWER_ID) continue;
     $serwery[$id] = $cfg['etykieta'];
 }
+
+/* Instancja z adresu (?serwer=ID) — tak prowadzą wiersze na stronie startowej.
+   Nieznana albo z innego serwera: zostaje pierwsza z listy. */
+$wybranaInstancja = is_string($_GET['serwer'] ?? null) && isset($serwery[$_GET['serwer']])
+    ? $_GET['serwer'] : (string)(array_key_first($serwery) ?? '');
 ?>
 <!DOCTYPE html>
 <html lang="pl">
@@ -1889,9 +1921,9 @@ input[type=password]{font:13px var(--mono);padding:8px 10px;border:1px solid var
   <?php endif; ?>
 
   <label for="wybor-serwera">Instancja</label>
-  <select id="wybor-serwera">
+  <select id="wybor-serwera" autocomplete="off">
     <?php foreach ($serwery as $id => $etykieta): ?>
-      <option value="<?= htmlspecialchars((string)$id) ?>"><?= htmlspecialchars($etykieta) ?></option>
+      <option value="<?= htmlspecialchars((string)$id) ?>" <?= (string)$id === $wybranaInstancja ? 'selected' : '' ?>><?= htmlspecialchars($etykieta) ?></option>
     <?php endforeach; ?>
     <?php if (!$serwery): ?><option value="">— brak instancji —</option><?php endif; ?>
   </select>

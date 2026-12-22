@@ -1,7 +1,22 @@
 # SQLMON — historia zmian
 
-Numer wersji ma jedno źródło prawdy: stała `APP_VERSION` w `sqlmon.php`.
+Numer wersji ma jedno źródło prawdy: stała `APP_VERSION` w `wspolne.php`.
 Nazwa paczki jest z niej generowana przez `zbuduj_paczke.sh`.
+
+## 10.5.1
+
+### Poprawki
+
+- **Wybór instancji ze strony startowej.** Kliknięcie wiersza drugiej lub kolejnej
+  instancji otwierało pulpit pierwszej, bo pulpit pomijał parametr `serwer` z adresu.
+- **Progi latencji.** Pola „Latencja — uwaga/alarm” zapisywały się, ale nic ich nie
+  używało. Sekcja „Opóźnienia plików baz danych” ma teraz kolumnę `Ocena`
+  (w normie / UWAGA / ALARM). Liczy się gorszy z czasów odczytu i zapisu, każdy
+  dopiero od 1000 operacji. Średnia obejmuje czas od startu instancji, więc ocena
+  nie zmienia koloru kafelków ani strony startowej.
+- **Przycisk „Testuj”.** Mógł pokazać „VIEW SERVER STATE: OK” bez tego uprawnienia,
+  bo każdy login widzi własną sesję. Teraz pyta przez `HAS_PERMS_BY_NAME`.
+- README: dopisane `VIEW ANY DEFINITION`, bez którego lista plików baz jest pusta.
 
 ## 10.5.0
 

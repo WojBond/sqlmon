@@ -180,9 +180,15 @@ function testPolaczenia(Magazyn $mag, array $inst): string
                              @@SERVERNAME AS nazwa")->fetch(PDO::FETCH_ASSOC);
 
     // Bez VIEW SERVER STATE pulpit połączy się, ale nie pokaże niczego sensownego.
-    $upr = 'VIEW SERVER STATE: OK';
-    try { $pdo->query('SELECT TOP (1) session_id FROM sys.dm_exec_sessions')->fetch(); }
-    catch (Throwable $e) { $upr = 'UWAGA: brak uprawnienia VIEW SERVER STATE — pulpit nie odczyta metryk'; }
+    // Pytamy wprost o uprawnienie: odczyt sys.dm_exec_sessions niczego nie dowodzi,
+    // bo każdy login widzi tam własną sesję. Od SQL Server 2022 wystarcza też
+    // VIEW SERVER PERFORMANCE STATE; na starszych wersjach ta nazwa daje NULL.
+    $ma = $pdo->query("SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE') = 1
+                                     OR HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE') = 1
+                                   THEN 1 ELSE 0 END AS ma")->fetch(PDO::FETCH_ASSOC);
+    $upr = (int)($ma['ma'] ?? 0) === 1
+        ? 'VIEW SERVER STATE: OK'
+        : 'UWAGA: brak uprawnienia VIEW SERVER STATE — pulpit nie odczyta metryk';
 
     return sprintf('Połączono w %d ms. %s — %s, wersja %s. %s',
         (int)round((microtime(true) - $t0) * 1000),

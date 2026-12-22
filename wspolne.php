@@ -10,8 +10,13 @@ declare(strict_types=1);
 
 /*------------------------------------------------------------------ WERSJA */
 
-define('APP_VERSION', '10.5.0');
+define('APP_VERSION', '10.5.1');
 define('APP_CHANGELOG', [
+    '10.5.1' => [
+        'Kliknięcie instancji na stronie startowej otwiera pulpit tej instancji, a nie pierwszej z listy',
+        'Progi latencji z konfiguracji działają: kolumna Ocena w opóźnieniach plików (Dyski i bazy)',
+        'Przycisk Testuj sprawdza uprawnienie VIEW SERVER STATE wprost, bez fałszywego OK',
+    ],
     '10.5.0' => [
         'Zadania Agenta: pętle (WHILE 1 = 1 + WAITFOR, np. SOFTLAB) rozpoznawane i oznaczane „pętla, działa” zamiast ALARM',
         'Pętla dostaje uwagę, gdy w ciągu doby się przerwała lub wystartowała od nowa później niż Agent',
